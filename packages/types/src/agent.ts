@@ -214,7 +214,6 @@ interface AgentState {
  *
  * @interface TemplateSpec
  * @property {string} [system] - The system message for the template.
- * @property {string} [afterSystem] - The message that comes after the system message.
  * @property {Array<string>} [stop] - Extra stop sequences for the template.
  * @property {string} [assistant] - The assistant start message for the template.
  * @example

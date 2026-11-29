@@ -409,50 +409,28 @@ function upsertAgentSettings(taskName: string, settings: AgentSettings): boolean
         const qvalues = new Array<string | number | null>();
         qparams.push("model = ?");
         qvalues.push(settings?.model ?? null)
-        if (settings?.max_tokens !== undefined) {
-            qparams.push("max_tokens = ?");
-            qvalues.push(settings.max_tokens)
-        }
-        if (settings?.top_k !== undefined) {
-            qparams.push("top_k = ?");
-            qvalues.push(settings.top_k)
-        }
-        if (settings?.top_p !== undefined) {
-            qparams.push("top_p = ?");
-            qvalues.push(settings.top_p)
-        }
-        if (settings?.min_p !== undefined) {
-            qparams.push("min_p = ?");
-            qvalues.push(settings.min_p)
-        }
-        if (settings?.temperature !== undefined) {
-            qparams.push("temperature = ?");
-            qvalues.push(settings.temperature)
-        }
-        if (settings?.repeat_penalty !== undefined) {
-            qparams.push("repeat_penalty = ?");
-            qvalues.push(settings.repeat_penalty)
-        }
-        if (settings?.presence_penalty !== undefined) {
-            qparams.push("presence_penalty = ?");
-            qvalues.push(settings.presence_penalty)
-        }
-        if (settings?.frequency_penalty !== undefined) {
-            qparams.push("frequency_penalty = ?");
-            qvalues.push(settings.frequency_penalty)
-        }
-        if (settings?.backend !== undefined) {
-            qparams.push("backend = ?");
-            qvalues.push(settings.backend)
-        }
-        if (settings?.chat_template_kwargs !== undefined) {
-            qparams.push("chat_template_kwargs = ?");
-            qvalues.push(JSON.stringify(settings.chat_template_kwargs))
-        }
-        if (settings?.props !== undefined) {
-            qparams.push("props = ?");
-            qvalues.push(JSON.stringify(settings.props))
-        }
+        qparams.push("max_tokens = ?");
+        qvalues.push(settings.max_tokens ?? null)
+        qparams.push("top_k = ?");
+        qvalues.push(settings.top_k ?? null)
+        qparams.push("top_p = ?");
+        qvalues.push(settings.top_p ?? null)
+        qparams.push("min_p = ?");
+        qvalues.push(settings.min_p ?? null)
+        qparams.push("temperature = ?");
+        qvalues.push(settings.temperature ?? null)
+        qparams.push("repeat_penalty = ?");
+        qvalues.push(settings.repeat_penalty ?? null)
+        qparams.push("presence_penalty = ?");
+        qvalues.push(settings.presence_penalty ?? null)
+        qparams.push("frequency_penalty = ?");
+        qvalues.push(settings.frequency_penalty ?? null)
+        qparams.push("backend = ?");
+        qvalues.push(settings.backend ?? null)
+        qparams.push("chat_template_kwargs = ?");
+        qvalues.push(JSON.stringify(settings.chat_template_kwargs))
+        qparams.push("props = ?");
+        qvalues.push(JSON.stringify(settings.props))
         const q = `UPDATE agentsettings SET ${qparams.join(", ")} WHERE name = ?`;
         //console.log("Q", q, qparams);
         const stmt = db.prepare(q);
@@ -463,50 +441,28 @@ function upsertAgentSettings(taskName: string, settings: AgentSettings): boolean
         const qvalues = new Array<string | number | null>();
         qnames.push("model");
         qvalues.push(settings?.model ?? null)
-        if (settings?.max_tokens !== undefined) {
-            qnames.push("max_tokens");
-            qvalues.push(settings.max_tokens)
-        }
-        if (settings?.top_k !== undefined) {
-            qnames.push("top_k");
-            qvalues.push(settings.top_k)
-        }
-        if (settings?.top_p !== undefined) {
-            qnames.push("top_p");
-            qvalues.push(settings.top_p)
-        }
-        if (settings?.min_p !== undefined) {
-            qnames.push("min_p");
-            qvalues.push(settings.min_p)
-        }
-        if (settings?.temperature !== undefined) {
-            qnames.push("temperature");
-            qvalues.push(settings.temperature)
-        }
-        if (settings?.repeat_penalty !== undefined) {
-            qnames.push("repeat_penalty");
-            qvalues.push(settings.repeat_penalty)
-        }
-        if (settings?.presence_penalty !== undefined) {
-            qnames.push("presence_penalty");
-            qvalues.push(settings.presence_penalty)
-        }
-        if (settings?.frequency_penalty !== undefined) {
-            qnames.push("frequency_penalty");
-            qvalues.push(settings.frequency_penalty)
-        }
-        if (settings?.backend !== undefined) {
-            qnames.push("backend");
-            qvalues.push(settings.backend)
-        }
-        if (settings?.chat_template_kwargs !== undefined) {
-            qnames.push("chat_template_kwargs");
-            qvalues.push(JSON.stringify(settings.chat_template_kwargs))
-        }
-        if (settings?.props !== undefined) {
-            qnames.push("props");
-            qvalues.push(JSON.stringify(settings.props))
-        }
+        qnames.push("max_tokens");
+        qvalues.push(settings.max_tokens ?? null)
+        qnames.push("top_k");
+        qvalues.push(settings.top_k ?? null)
+        qnames.push("top_p");
+        qvalues.push(settings.top_p ?? null)
+        qnames.push("min_p");
+        qvalues.push(settings.min_p ?? null)
+        qnames.push("temperature");
+        qvalues.push(settings.temperature ?? null)
+        qnames.push("repeat_penalty");
+        qvalues.push(settings.repeat_penalty ?? null)
+        qnames.push("presence_penalty");
+        qvalues.push(settings.presence_penalty ?? null)
+        qnames.push("frequency_penalty");
+        qvalues.push(settings.frequency_penalty ?? null)
+        qnames.push("backend");
+        qvalues.push(settings.backend ?? null)
+        qnames.push("chat_template_kwargs");
+        qvalues.push(JSON.stringify(settings.chat_template_kwargs))
+        qnames.push("props");
+        qvalues.push(JSON.stringify(settings.props))
         const nq = new Array<string>("?");
         qnames.forEach(n => nq.push("?"));
         const q = `INSERT INTO agentsettings (name, ${qnames.join(", ")}) VALUES (${nq.join(", ")})`;
