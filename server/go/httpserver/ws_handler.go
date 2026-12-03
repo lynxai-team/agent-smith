@@ -304,7 +304,7 @@ func executeAgent(ws websock.WSConn, session *state.WsSession, msg types.WsClien
 	cmdRunner := cmdexec.NewRealCmdRunner()
 
 	// Call lm.RunCmd with params
-	cmdOpts := []string{promptVal, "-v", "--nocli"}
+	cmdOpts := []string{promptVal, "-v"}
 	for k, v := range serializableOptions {
 		switch val := v.(type) {
 		case string:
@@ -318,7 +318,7 @@ func executeAgent(ws websock.WSConn, session *state.WsSession, msg types.WsClien
 			fmt.Printf("OPT Not a string or bool, it's: %T\n", val)
 		}
 	}
-	fmt.Println("Run cmd:", cmdName, []string{promptVal}, cmdOpts)
+	fmt.Println("Run cmd:", cmdName, cmdOpts)
 	lm.RunCmd(cmdName, cmdOpts, ws, cbHandler, session, cmdRunner)
 }
 
