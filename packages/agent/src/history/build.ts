@@ -25,7 +25,10 @@ function buildMessagesHistory(
             content: options.system
         })
     }
+    const toolCalls = new Array<ChatCompletionMessageToolCall>();
     history.forEach(turn => {
+        //console.log("TURN:");
+        //console.dir(turn, { depth: 5 });
         if (i == 1 && options?.system) {
             msgs.push({ role: "system", content: options.system });
         }
@@ -67,7 +70,6 @@ function buildMessagesHistory(
         const toolResponses = new Array<any>();
         //console.log("TURNTOOLS", turn?.tools);
         if (turn?.tools) {
-            const toolCalls = new Array<ChatCompletionMessageToolCall>();
             turn.tools.forEach(tt => {
                 // null/undefined = pending call; falsy-but-valid results ("", 0, false) are real responses
                 if (tt?.response !== undefined && tt?.response !== null) {
@@ -76,7 +78,8 @@ function buildMessagesHistory(
                         tool_call_id: tt.call.id,
                         content: JSON.stringify(tt.response),
                     })
-                } else {
+                }
+                if (!toolCalls.map(x => x.id).includes(tt.call.id)) {
                     toolCalls.push({
                         id: tt.call.id,
                         type: "function",
@@ -85,17 +88,16 @@ function buildMessagesHistory(
                             arguments: JSON.stringify(tt.call.arguments)
                         }
                     });
-                    // @ts-ignore
                     assistantMsg = { ...assistantMsg, tool_calls: toolCalls }
                 }
+
             });
         }
-        // @ts-ignore
         if (assistantMsg?.content || assistantMsg?.reasoning_content || assistantMsg?.tool_calls) {
             if (assistantMsg?.reasoning_content && !assistantMsg?.tool_calls) {
                 if (!assistantMsg?.content) {
                     // patch to not send an assistant message with only reasoning content
-                    assistantMsg.content = "...";
+                    assistantMsg.content = "";
                 }
             }
             msgs.push(assistantMsg);

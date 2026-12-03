@@ -7,7 +7,7 @@ function displayMessagesHistory(msgs: Array<{
     reasoning_content?: string,
     tool_calls?: Array<ChatCompletionMessageToolCall>
 }>) {
-    //console.log("MSGS:");
+    //console.log("DISPLAY MSGS:", msgs);
     //console.dir(msgs, { depth: 5 });
     let i = 1
     for (const msg of msgs) {
@@ -35,10 +35,10 @@ function displayMessagesHistory(msgs: Array<{
                 console.log(i, "TOOL CALLS:");
                 for (const t of msg.tool_calls) {
                     // @ts-ignore
-                    if (t?.role == "tool") {
+                    /*if (t?.role == "tool") {
                         // tool response
                         continue
-                    }
+                    }*/
                     // @ts-ignore
                     const tcn = t.function.name;
                     // @ts-ignore
