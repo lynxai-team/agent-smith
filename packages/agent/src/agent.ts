@@ -265,7 +265,7 @@ class Agent {
             if (events.onToolsTurnStart) {
                 events.onToolsTurnStart(res.toolCalls, this.name);
             }
-            historyTurn.tools = [];
+            //historyTurn.tools = [];
             const toolNames = Object.keys(this.tools);
             const syncTools = new Array<() => Promise<void>>();
             const parallelTools = new Array<() => Promise<void>>();
@@ -274,7 +274,7 @@ class Agent {
                 if (!toolNames.includes(tc.name)) {
                     throw new Error(`Inexistant tool ${tc.name} called (available tools: ${toolNames})`)
                 }
-                historyTurn.tools.push({ call: tc, response: null, from: this.name, type: "" })
+                //historyTurn.tools.push({ call: tc, response: null, from: this.name, type: "" })
                 const tool = this.tools[tc.name];
                 //console.log("AGENT TOOL", tool);
                 let canRun = true;
@@ -419,6 +419,9 @@ class Agent {
                 const plural = imageDataFromToolCall.length > 1 ? 's' : '';
                 const imgData = imageDataFromToolCall.map(imd => imd.data);
                 // manage history
+                if (!historyTurn?.tools) {
+                    historyTurn.tools = []
+                }
                 const nt = historyTurn.tools.filter(t => t.call.name !== "load-image");
                 historyTurn.tools = nt;
                 historyTurn.assistant = `Opening image${plural} ${imgs} ...`;

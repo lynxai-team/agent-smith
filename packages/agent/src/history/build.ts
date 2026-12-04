@@ -25,7 +25,6 @@ function buildMessagesHistory(
             content: options.system
         })
     }
-    const toolCalls = new Array<ChatCompletionMessageToolCall>();
     history.forEach(turn => {
         //console.log("TURN:");
         //console.dir(turn, { depth: 5 });
@@ -70,15 +69,9 @@ function buildMessagesHistory(
         const toolResponses = new Array<any>();
         //console.log("TURNTOOLS", turn?.tools);
         if (turn?.tools) {
+            const toolCalls = new Array<ChatCompletionMessageToolCall>();
             turn.tools.forEach(tt => {
-                // null/undefined = pending call; falsy-but-valid results ("", 0, false) are real responses
-                if (tt?.response !== undefined && tt?.response !== null) {
-                    toolResponses.push({
-                        role: "tool",
-                        tool_call_id: tt.call.id,
-                        content: JSON.stringify(tt.response),
-                    })
-                }
+                //console.log("TT", tt);
                 if (!toolCalls.map(x => x.id).includes(tt.call.id)) {
                     toolCalls.push({
                         id: tt.call.id,
@@ -88,10 +81,17 @@ function buildMessagesHistory(
                             arguments: JSON.stringify(tt.call.arguments)
                         }
                     });
-                    assistantMsg = { ...assistantMsg, tool_calls: toolCalls }
                 }
-
+                // null/undefined = pending call; falsy-but-valid results ("", 0, false) are real responses
+                if (tt?.response !== undefined && tt?.response !== null) {
+                    toolResponses.push({
+                        role: "tool",
+                        tool_call_id: tt.call.id,
+                        content: JSON.stringify(tt.response),
+                    })
+                }
             });
+            assistantMsg = { ...assistantMsg, tool_calls: toolCalls }
         }
         if (assistantMsg?.content || assistantMsg?.reasoning_content || assistantMsg?.tool_calls) {
             if (assistantMsg?.reasoning_content && !assistantMsg?.tool_calls) {
