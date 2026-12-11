@@ -21,6 +21,8 @@ import type {
     ChatCompletionCreateParamsNonStreaming,
     ChatCompletionCreateParamsStreaming,
     ChatCompletionMessageFunctionToolCall,
+    ChatCompletionMessageToolCall,
+    ChatCompletionRole,
     ChatCompletionTool
 } from "openai/resources/index.js";
 import { useApi } from "restmix";
@@ -226,7 +228,12 @@ class Lm implements LmProvider {
             draft_n: 0,
             draft_n_accepted: 0
         };
-        let msgs = new Array<ChatCompletionHistoryTurn>();
+        let msgs = new Array<{
+            role: ChatCompletionRole;
+            content?: string | Array<ChatCompletionContentPart>;
+            reasoning_content?: string;
+            tool_calls?: Array<ChatCompletionMessageToolCall>;
+        }>();
         //console.log("LOCAL OPTS HIST:")
         //console.dir(localOptions?.history, { depth: 7 });
         if (localOptions?.history) {

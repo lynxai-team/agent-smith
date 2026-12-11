@@ -190,6 +190,12 @@ class Agent {
             onTurnEnd: localOptions?.onTurnEnd ?? this.onTurnEnd,
             onAssistant: localOptions?.onAssistant ?? this.onAssistant,
             onThink: localOptions?.onThink ?? this.onThink,
+            pause: localOptions?.pause ?? undefined,
+        }
+        const pauseController = events?.pause;
+        if (pauseController?.isActive) {
+            console.log("START PAUSE");
+            await pauseController.wait;
         }
         if (events?.onTurnStart) {
             events.onTurnStart(this.name)
@@ -422,7 +428,7 @@ class Agent {
                 if (!historyTurn?.tools) {
                     historyTurn.tools = []
                 }
-                const nt = historyTurn.tools.filter(t => t.call.name !== "load-image");
+                const nt = historyTurn.tools.filter(t => t.call.name !== "open-image");
                 historyTurn.tools = nt;
                 historyTurn.assistant = `Opening image${plural} ${imgs} ...`;
                 this.history.push(historyTurn);
