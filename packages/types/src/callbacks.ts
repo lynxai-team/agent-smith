@@ -73,6 +73,7 @@ interface InferenceCallbacks {
  * @property {(ht: Array<HistoryTurn>, from: string) => void} [onTurnEnd] - Callback for turn end.
  * @property {(txt: string, from: string) => void} [onAssistant] - Callback for assistant text.
  * @property {(txt: string, from: string) => void} [onThink] - Callback for thinking text.
+ * @property {(start: () => void; end: () => void; isActive: boolean; wait: Promise<true>)} [pause] - Start and stop a pause.
  * @example
  * const agentCallbacks: AgentCallbacks = {
  *   onToolCall: (tc: ToolCallSpec, type: string, from: string) => console.log(`Tool call from ${from}:`, tc),
@@ -89,6 +90,12 @@ interface AgentCallbacks {
     onTurnEnd?: (ht: Array<HistoryTurn>, from: string) => void;
     onAssistant?: (txt: string, from: string) => void;
     onThink?: (txt: string, from: string) => void;
+    pause?: {
+        start: () => void;
+        end: () => void;
+        readonly isActive: boolean;
+        readonly wait: Promise<true>;
+    }
 }
 
 /**

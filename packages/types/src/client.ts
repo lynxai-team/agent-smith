@@ -119,6 +119,9 @@ interface ClientFeaturesService {
     loadWorkspaces: () => Promise<Array<Workspace>>;
     loadSettings: () => Promise<Record<string, any>>;
     loadSamplingPresets: () => Promise<Record<string, SamplingPreset>>;
+    pause: () => void;
+    endPause: () => void;
+    isPaused: Ref<boolean>;
 }
 
 export {
