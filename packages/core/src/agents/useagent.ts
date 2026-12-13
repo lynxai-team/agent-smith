@@ -19,6 +19,7 @@ const useAgentExecutor = async (name: string, payload: { prompt: string } & Reco
     if (agentSpec?.template?.system && (!localOptions?.system || localOptions?.isToolCall)) {
         localOptions.system = agentSpec.template.system;
     }
+    localOptions.params = agentSpec.inferParams;
     // skill loader
     let injectInSystemPrompt = "";
     if (payload.prompt.includes("%") || localOptions.system?.includes("%")) {

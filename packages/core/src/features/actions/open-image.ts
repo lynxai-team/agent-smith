@@ -1,7 +1,7 @@
 /*
 # tool
-name: load-image
-description: load the tokens of an image file in the context window
+name: open-image
+description: open an image file and load the tokens of the image in the context window
 arguments:
     path:
         description: the absolute path of the image file

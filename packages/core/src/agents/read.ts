@@ -51,6 +51,7 @@ async function readAgent(
             ip = agentSpec.inferParams
         }
     }
+    agentSpec.inferParams = ip;
     // vars
     let vars: Record<string, any> = {};
     if (agentSpec?.variables?.optional) {
