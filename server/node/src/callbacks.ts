@@ -1,7 +1,7 @@
 import type { InferenceResult, PromptProcessingProgress, WsClientMsg, WsRawServerMsg } from "@agent-smith/types";
 import type { Context } from "koa";
 import { default as color } from "ansi-colors";
-import { createAwaiter } from "./utils.js";
+import { createAwaiter, createPause } from "./utils.js";
 
 function buildCallbacks(msg: WsClientMsg, ctx: Context,
     confirmToolCalls: Record<string, (value: boolean) => void>
@@ -181,6 +181,8 @@ function buildCallbacks(msg: WsClientMsg, ctx: Context,
         const res = await promise;
         return res
     }
+
+    msg.options.pause = createPause();
 }
 
 export {

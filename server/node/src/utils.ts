@@ -34,10 +34,34 @@ function createAwaiter<T>() {
     };
 }
 
+function createPause() {
+    let isActive = false;
+    let resolveFn: ((value: true) => void) | null = null;
+    let waitPromise: Promise<true> | null = null;
+    return {
+        start() {
+            if (isActive) return;
+            isActive = true;
+            waitPromise = new Promise<true>((resolve) => { resolveFn = resolve; });
+        },
+        end() {
+            if (!isActive) return;
+            isActive = false;
+            const r = resolveFn;
+            waitPromise = null;
+            resolveFn = null;
+            r?.(true);
+        },
+        get isActive() { return isActive; },
+        get wait() { return waitPromise ?? Promise.resolve(true); },
+    };
+}
+
 const excludedTaskTypes = ["app", "workflow", "terminal"];
 
 export {
     getConfig,
     createAwaiter,
+    createPause,
     excludedTaskTypes,
 }

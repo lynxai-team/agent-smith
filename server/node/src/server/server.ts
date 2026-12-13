@@ -12,6 +12,7 @@ import serve from "koa-static";
 import websockify from 'koa-websocket';
 import { buildCallbacks } from "../callbacks.js";
 import { useRouter } from './router.js';
+import { pause, setPause } from './state.js';
 /* import { argv } from 'process';
 
 let env = "production";
@@ -63,14 +64,21 @@ function runserver(routes?: ((r: Router) => void)[], staticDir: string | null = 
       msg.options.nocli = true;
       //console.log("ABO", abort);
       msg.options.abort = abort;
-      //console.log(msg)
+      //console.log("MSG", msg)
       if (msg.type == "system") {
         if (msg.command == "stop") {
           //console.log("STOP CMD");
           abort.abort("stopped");
           abort = new AbortController();
           return
-        } else if (msg.command == "confirmtool") {
+        } else if (msg.command == "pause") {
+          pause.start();
+          return
+        } else if (msg.command == "endpause") {
+          pause.end();
+          return
+        }
+        else if (msg.command == "confirmtool") {
           if (!(msg.payload.id in confirmToolCalls)) {
             const rsm: WsRawServerMsg = {
               type: "error",
@@ -86,9 +94,11 @@ function runserver(routes?: ((r: Router) => void)[], staticDir: string | null = 
             confirmToolCalls[msg.payload.id](false);
           }
           delete confirmToolCalls[msg.payload.id];
+          return
         }
         else {
           console.error(`unknown system command ${msg.payload}`)
+          return
         }
       } else {
         if (!msg?.payload) {
@@ -104,29 +114,9 @@ function runserver(routes?: ((r: Router) => void)[], staticDir: string | null = 
         if (msg.feature == "agent") {
           buildCallbacks(msg, ctx, confirmToolCalls);
           try {
-            //let buf = "";            
-            /*const it = setInterval(() => {
-              if (buf == "") { return };
-              const rsm: WsRawServerMsg = {
-                type: "token",
-                msg: buf,
-              }
-              ctx.websocket.send(JSON.stringify(rsm));
-              buf = "";
-            }, sendTokensInterval);*/
-            //console.log("AGENT SRV EXEC H", msg.options.history);
-            //console.log("AGENT SRV EXEC P", msg.payload);
+            //console.log("AGENT SRV EXEC OPTS", msg.options);
+            setPause(msg.options.pause);
             await executeAgent(msg.command, msg.payload, msg.options);
-            //setTimeout(() => {
-            //clearInterval(it);
-            //}, sendTokensInterval);
-            //console.log("FINAL MSG", ht)
-            /*const rsm: WsRawServerMsg = {
-              type: "finalresult",
-              from: "server",
-              msg: JSON.stringify(res),
-            }
-            ctx.websocket.send(JSON.stringify(rsm));*/
           } catch (e) {
             console.log(e);
             const rsm: WsRawServerMsg = {
@@ -139,12 +129,12 @@ function runserver(routes?: ((r: Router) => void)[], staticDir: string | null = 
         } else if (msg.feature == "workflow") {
           try {
             const res = await executeWorkflow(msg.command, msg.payload, msg.options);
-            /*const rsm: WsRawServerMsg = {
+            const rsm: WsRawServerMsg = {
               type: "finalresult",
               from: "server",
               msg: res,
             }
-            ctx.websocket.send(JSON.stringify(rsm));*/
+            ctx.websocket.send(JSON.stringify(rsm));
           } catch (e) {
             console.log(e);
             const rsm: WsRawServerMsg = {
