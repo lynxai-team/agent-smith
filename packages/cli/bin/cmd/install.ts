@@ -64,9 +64,9 @@ async function installAll(args: Array<string>, options: Record<string, any>) {
     await utils.execute("git", ["clone", "https://github.com/lynxai-team/agent-smith-ui"]);
     const uiDir = path.join(process.cwd(), "agent-smith-ui");
     console.log("Installing the ui ...");
-    await utils.execute("npm", ["install"], uiDir);
+    await utils.execute("npm", ["install"], { cwd: uiDir });
     console.log("Building the ui ...");
-    await utils.execute("npm", ["run", "build"], uiDir);
+    await utils.execute("npm", ["run", "build"], { cwd: uiDir });
     console.log("Run 'npm run local' from the agent-smith-ui folder to start the ui");
     console.log(`A Llama.cpp local backend is configured by default. To add or remove backends edit ${confPath}/config.yml`)
 }
