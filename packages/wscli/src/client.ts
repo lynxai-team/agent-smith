@@ -25,6 +25,7 @@ const useClientFeatures = (params: ServerParams = { onToken: (t) => null }, port
     const variables = reactive<UserAgentVariables>({ required: {}, optional: {}, values: { required: {}, optional: {} } });
     const mcp = reactive<{ servers: Record<string, any> }>({ servers: {} });
     let { awaiter, unblock } = createAwaiter<boolean>();
+    let isPaused = ref(false);
 
     //console.log("IP", inferOptions.params, "P", params?.defaultInferenceParams);
     //console.log("IPDF", defaultInferenceParams);
@@ -129,7 +130,7 @@ const useClientFeatures = (params: ServerParams = { onToken: (t) => null }, port
         //console.log("SRV OPTS VARS", agentvars);
         const payload = { prompt: prompt };
         const _opts = { ...opts, variables: agentvars };
-        //console.log("WS AGENT HIST", _opts.history);
+        //console.log("WS AGENT OPTS", _opts);
         ws.executeAgent(agentSpec.value?.name, payload, _opts);
         if (isSync) {
             await awaiter;
@@ -170,6 +171,7 @@ const useClientFeatures = (params: ServerParams = { onToken: (t) => null }, port
     ) => _execWorkflow(name, payload, options, true);
 
     const cancel = async () => {
+        isPaused.value = false;
         await ws.cancel()
     }
 
@@ -259,6 +261,17 @@ const useClientFeatures = (params: ServerParams = { onToken: (t) => null }, port
         return { found: true, config: res.data }
     }
 
+    const pause = () => {
+        isPaused.value = true;
+        ws.pause();
+    }
+
+    const endPause = () => {
+        console.log("WS END PAUSE");
+        isPaused.value = false;
+        ws.endPause();
+    }
+
     const initAwaiter = () => {
         const aw = createAwaiter();
         awaiter = aw.awaiter;
@@ -289,6 +302,10 @@ const useClientFeatures = (params: ServerParams = { onToken: (t) => null }, port
         loadWorkspaces,
         loadSettings,
         loadSamplingPresets,
+        pause,
+        endPause,
+        //@ts-ignore
+        isPaused,
     }
 };
 

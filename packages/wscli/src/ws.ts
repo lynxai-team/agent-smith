@@ -195,7 +195,7 @@ const useWsServer = (params: ServerParams, port = 5184) => {
             payload: payload,
             options: options,
         };
-        //console.log("WS EXEC FEAT H", options.history);
+        //console.log("WS EXEC FEAT OPTS", options);
         //console.log("WS EXEC FEAT P", payload);
         _sendMsg(JSON.stringify(cmd));
     };
@@ -216,6 +216,23 @@ const useWsServer = (params: ServerParams, port = 5184) => {
         _sendMsg(JSON.stringify(cmd));
     }
 
+    const pause = () => {
+        const cmd: WsClientMsg = {
+            type: "system",
+            command: "pause",
+        };
+        _sendMsg(JSON.stringify(cmd));
+    }
+
+    const endPause = () => {
+        const cmd: WsClientMsg = {
+            type: "system",
+            command: "endpause",
+        };
+        //console.log("WS SEND END PAUSE", cmd);
+        _sendMsg(JSON.stringify(cmd));
+    }
+
     return {
         executeWorkflow,
         executeAgent,
@@ -225,6 +242,8 @@ const useWsServer = (params: ServerParams, port = 5184) => {
         onToolCallEnd: params.onToolCallEnd,
         onError: params.onError,
         onConfirmToolUsage: params.onConfirmToolUsage,
+        pause,
+        endPause,
     }
 }
 
