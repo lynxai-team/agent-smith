@@ -430,7 +430,7 @@ class Agent {
                 }
                 const nt = historyTurn.tools.filter(t => t.call.name !== "open-image");
                 historyTurn.tools = nt;
-                historyTurn.assistant = `Opening image${plural} ${imgs} ...`;
+                //historyTurn.assistant = `Opening image${plural} ${imgs} ...`;
                 this.history.push(historyTurn);
                 runOptions.history = this.history;
                 if (!runOptions?.params) {
