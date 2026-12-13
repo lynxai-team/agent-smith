@@ -407,11 +407,7 @@ class Lm implements LmProvider {
                     events.onError(perr, localOptions?.agentName ?? "");
                     return { text: `Inference response error: ${msg}` } as InferenceResult;
                 } else {
-                    let m = msg;
-                    try {
-                        m = JSON.stringify(msg, null, 2)
-                    } catch (e) { }
-                    throw new Error(`Inference server error: ${m}`)
+                    throw new Error(`Inference server error: ${msg}`)
                 }
             }
             if (!response.body) {
@@ -435,13 +431,6 @@ class Lm implements LmProvider {
             }> = [];
             let toolsCallsInProgress = new Array<ToolCallSpec>();
             let isThinking = false;
-            let thinkingEnded = false;
-            const endThinkingOnce = () => {
-                if (isThinking && !thinkingEnded) {
-                    thinkingEnded = true;
-                    events.onEndThinking?.(localOptions?.agentName ?? "");
-                }
-            };
             let promptProcessingStats: PromptProcessingProgress = {
                 "total": 0,
                 "cache": 0,
@@ -450,180 +439,188 @@ class Lm implements LmProvider {
                 "tps": 0,
             };
             let i = 1;
-            try {
-                const parser = createParser({
-                    onEvent: (event) => {
-                        const done = event.data === '[DONE]';
-                        if (!done) {
-                            const payload = JSON.parse(event.data);
-                            //console.log("PL", this?.onPromptProcessingProgress, payload);
-                            if (payload?.prompt_progress) {
-                                if (events?.onPromptProcessingProgress) {
-                                    const rpr = payload.prompt_progress as PromptProcessingProgress;
-                                    const pr = calcPromptProcessingProgress(rpr);
-                                    promptProcessingStats = rpr;
-                                    events.onPromptProcessingProgress(pr, this.name);
-                                }
+            const parser = createParser({
+                onEvent: (event) => {
+                    const done = event.data === '[DONE]';
+                    if (!done) {
+                        const payload = JSON.parse(event.data);
+                        //console.log("PL", this?.onPromptProcessingProgress, payload);
+                        if (payload?.prompt_progress) {
+                            if (events?.onPromptProcessingProgress) {
+                                const rpr = payload.prompt_progress as PromptProcessingProgress;
+                                const pr = calcPromptProcessingProgress(rpr);
+                                promptProcessingStats = rpr;
+                                events.onPromptProcessingProgress(pr, this.name);
                             }
-                            else if (i == 1) {
-                                if (events.onStartEmit) {
-                                    events.onStartEmit(calcPromptProcessingProgress(promptProcessingStats), localOptions?.agentName ?? this.name)
-                                }
-                            }
-                            if (events.onToken) {
-                                const modelRawToolCalls: Record<string, { name: string, arguments: Array<string> }> = {};
-
-                                const choice = payload.choices[0];
-                                if (!choice) return;
-
-                                const delta = choice.delta;
-                                if (!delta) return;
-
-                                // Check for tool calls in the delta
-                                if (delta.tool_calls && delta.tool_calls.length > 0) {
-                                    //console.log("DELTA TC", delta.tool_calls);
-                                    for (const toolCallDelta of delta.tool_calls) {
-                                        const index = toolCallDelta.index;
-                                        // Ensure the array is large enough
-                                        if (!accumulatedToolCalls[index]) {
-                                            // new tool call                                        
-                                            accumulatedToolCalls[index] = {
-                                                id: toolCallDelta.id || '',
-                                                function: {
-                                                    name: toolCallDelta.function?.name || '',
-                                                    arguments: toolCallDelta.function?.arguments || ''
-                                                },
-                                                type: toolCallDelta.type || 'function',
-                                                index: index
-                                            };
-                                            //console.log("INIT NEW TC", index, toolCallDelta.function?.name);
-                                            if (index > 0) {
-                                                // second or more tool call
-                                                //console.log("INIT SECOND+ TC", index, toolCallDelta.function?.name);
-                                                // update arguments in previous tool calls in progress
-                                                const rtcs = accumulatedToolCalls.slice(0, -1);
-                                                rtcs.forEach(rtc => {
-                                                    toolsCallsInProgress[rtc.index].arguments = JSON.parse(rtc.function.arguments)
-                                                });
-                                            }
-                                            // register the new tool call
-                                            toolsCallsInProgress[index] = {
-                                                id: toolCallDelta.id,
-                                                name: toolCallDelta.function?.name,
-                                                arguments: {},
-                                            };
-                                            if (events.onToolCallInProgress) {
-                                                events.onToolCallInProgress(toolsCallsInProgress, localOptions?.agentName ?? "");
-                                            }
-                                        } else {
-                                            if (localOptions?.debug) {
-                                                process.stdout.write(toolCallDelta.function.arguments)
-                                            }
-                                            if (events?.onToolCallToken) {
-                                                events.onToolCallToken(toolCallDelta.function.arguments, this.name)
-                                            }
-                                            // Update existing tool call with new information
-                                            if (toolCallDelta.function?.name) {
-                                                accumulatedToolCalls[index].function.name = toolCallDelta.function.name;
-                                            }
-                                            if (toolCallDelta.function?.arguments) {
-                                                accumulatedToolCalls[index].function.arguments += toolCallDelta.function.arguments;
-                                            }
-                                        }
-                                    }
-                                }
-                                // Check for finish_reason if the tool call is complete
-                                const finishReason = choice.finish_reason;
-                                /*if (finishReason) {
-                                    console.log("FINISH REASON", finishReason);
-                                }*/
-                                if (finishReason === 'tool_calls') {
-                                    //console.log("FINISH TC", accumulatedToolCalls);
-                                    //console.log('\n--- Tool Call Ready ---');
-                                    for (const toolCall of accumulatedToolCalls) {
-                                        //console.log('Tool Name:', toolCall.function.name);
-                                        //console.log('Arguments:', toolCall.function.arguments);
-                                        if (!(toolCall.function.name in modelRawToolCalls)) {
-                                            modelRawToolCalls[toolCall.id] = {
-                                                name: toolCall.function.name,
-                                                arguments: new Array<string>()
-                                            };
-                                            if (verbosity?.tools) {
-                                                console.log("* Initiating tool call", toolCall.function.name)
-                                            }
-                                        }
-                                        //modelRawToolCalls[currentToolCallName].id = toolCall.id;
-                                        modelRawToolCalls[toolCall.id].arguments.push(toolCall.function.arguments);
-                                    }
-                                    reader.cancel();
-                                }
-                                if (delta?.reasoning_content) {
-                                    if (!isThinking) {
-                                        isThinking = true;
-                                        if (events.onStartThinking) {
-                                            events.onStartThinking(localOptions?.agentName ?? "")
-                                        }
-                                    }
-                                    thinkingText += delta.reasoning_content;
-                                    if (events.onThinkingToken) {
-                                        events.onThinkingToken(delta.reasoning_content, localOptions?.agentName ?? "");
-                                    }
-                                } else {
-                                    const t = delta?.content;
-                                    if (t) {
-                                        if (events.onToken) {
-                                            events.onToken(t, localOptions?.agentName ?? "");
-                                        }
-                                        buf.push(t);
-
-                                    }
-                                }
-                                for (const [k, v] of Object.entries(modelRawToolCalls)) {
-                                    let args: any;
-                                    try {
-                                        //console.log("TRY", `parsing tool call args:\n${k}: ${v.arguments}`);
-                                        //console.log(`TRY MRTC:\n${typeof modelRawToolCalls} ${JSON.stringify(modelRawToolCalls, null, 2)}`);
-                                        args = JSON.parse(v.arguments.join(""));
-                                    } catch (e) {
-                                        if (events.onError) {
-                                            events.onError(`${e}`, localOptions?.agentName ?? "")
-                                        } else {
-                                            throw new Error(`parsing tool call args:\n${v.arguments}\nMRTC:\n${typeof modelRawToolCalls} ${JSON.stringify(modelRawToolCalls, null, 2)}`)
-                                        }
-                                    }
-                                    const toolCall: ToolCallSpec = {
-                                        id: k ?? generateId(),
-                                        name: v.name,
-                                        arguments: args,
-                                    }
-                                    toolCalls.push(toolCall)
-                                }
-                            }
-                            if (payload?.timings) {
-                                serverStats = payload.timings
-                            }
-                            if (!payload?.prompt_progress) {
-                                ++i
-                            }
-                        } else {
-                            reader.cancel();
-                            return;
                         }
+                        else if (i == 1) {
+                            if (events.onStartEmit) {
+                                events.onStartEmit(calcPromptProcessingProgress(promptProcessingStats), localOptions?.agentName ?? this.name)
+                            }
+                        }
+                        if (events.onToken) {
+                            const modelRawToolCalls: Record<string, { name: string, arguments: Array<string> }> = {};
+
+                            const choice = payload.choices[0];
+                            if (!choice) return;
+
+                            const delta = choice.delta;
+                            if (!delta) return;
+
+                            // Check for tool calls in the delta
+                            if (delta.tool_calls && delta.tool_calls.length > 0) {
+                                //console.log("DELTA TC", delta.tool_calls);
+                                for (const toolCallDelta of delta.tool_calls) {
+                                    const index = toolCallDelta.index;
+                                    // Ensure the array is large enough
+                                    if (!accumulatedToolCalls[index]) {
+                                        // new tool call                                        
+                                        accumulatedToolCalls[index] = {
+                                            id: toolCallDelta.id || '',
+                                            function: {
+                                                name: toolCallDelta.function?.name || '',
+                                                arguments: toolCallDelta.function?.arguments || ''
+                                            },
+                                            type: toolCallDelta.type || 'function',
+                                            index: index
+                                        };
+                                        //console.log("INIT NEW TC", index, toolCallDelta.function?.name);
+                                        if (index > 0) {
+                                            // second or more tool call
+                                            //console.log("INIT SECOND+ TC", index, toolCallDelta.function?.name);
+                                            // update arguments in previous tool calls in progress
+                                            const rtcs = accumulatedToolCalls.slice(0, -1);
+                                            rtcs.forEach(rtc => {
+                                                toolsCallsInProgress[rtc.index].arguments = JSON.parse(rtc.function.arguments)
+                                            });
+                                        }
+                                        // register the new tool call
+                                        toolsCallsInProgress[index] = {
+                                            id: toolCallDelta.id,
+                                            name: toolCallDelta.function?.name,
+                                            arguments: {},
+                                        };
+                                        if (isThinking) {
+                                            isThinking = false;
+                                            if (events.onEndThinking) {
+                                                events.onEndThinking(localOptions?.agentName ?? "")
+                                            }
+                                        }
+                                        if (events.onToolCallInProgress) {
+                                            events.onToolCallInProgress(toolsCallsInProgress, localOptions?.agentName ?? "");
+                                        }
+                                    } else {
+                                        if (localOptions?.debug) {
+                                            process.stdout.write(toolCallDelta.function.arguments)
+                                        }
+                                        if (events?.onToolCallToken) {
+                                            events.onToolCallToken(toolCallDelta.function.arguments, this.name)
+                                        }
+                                        // Update existing tool call with new information
+                                        if (toolCallDelta.function?.name) {
+                                            accumulatedToolCalls[index].function.name = toolCallDelta.function.name;
+                                        }
+                                        if (toolCallDelta.function?.arguments) {
+                                            accumulatedToolCalls[index].function.arguments += toolCallDelta.function.arguments;
+                                        }
+                                    }
+                                }
+                            }
+                            // Check for finish_reason if the tool call is complete
+                            const finishReason = choice.finish_reason;
+                            /*if (finishReason) {
+                                console.log("FINISH REASON", finishReason);
+                            }*/
+                            if (finishReason === 'tool_calls') {
+                                //console.log("FINISH TC", accumulatedToolCalls);
+                                //console.log('\n--- Tool Call Ready ---');
+                                for (const toolCall of accumulatedToolCalls) {
+                                    //console.log('Tool Name:', toolCall.function.name);
+                                    //console.log('Arguments:', toolCall.function.arguments);
+                                    if (!(toolCall.function.name in modelRawToolCalls)) {
+                                        modelRawToolCalls[toolCall.id] = {
+                                            name: toolCall.function.name,
+                                            arguments: new Array<string>()
+                                        };
+                                        if (verbosity?.tools) {
+                                            console.log("* Initiating tool call", toolCall.function.name)
+                                        }
+                                    }
+                                    //modelRawToolCalls[currentToolCallName].id = toolCall.id;
+                                    modelRawToolCalls[toolCall.id].arguments.push(toolCall.function.arguments);
+                                }
+                                reader.cancel();
+                            }
+                            if (delta?.reasoning_content) {
+                                if (!isThinking) {
+                                    isThinking = true;
+                                    if (events.onStartThinking) {
+                                        events.onStartThinking(localOptions?.agentName ?? "")
+                                    }
+                                }
+                                thinkingText += delta.reasoning_content;
+                                if (events.onThinkingToken) {
+                                    events.onThinkingToken(delta.reasoning_content, localOptions?.agentName ?? "");
+                                }
+                            } else {
+                                const t = delta?.content;
+                                if (t) {
+                                    if (isThinking) {
+                                        isThinking = false;
+                                        if (events.onEndThinking) {
+                                            events.onEndThinking(localOptions?.agentName ?? "")
+                                        }
+                                    }
+                                    if (events.onToken) {
+                                        events.onToken(t, localOptions?.agentName ?? "");
+                                    }
+                                    buf.push(t);
+
+                                }
+                            }
+                            for (const [k, v] of Object.entries(modelRawToolCalls)) {
+                                let args: any;
+                                try {
+                                    //console.log("TRY", `parsing tool call args:\n${k}: ${v.arguments}`);
+                                    //console.log(`TRY MRTC:\n${typeof modelRawToolCalls} ${JSON.stringify(modelRawToolCalls, null, 2)}`);
+                                    args = JSON.parse(v.arguments.join(""));
+                                } catch (e) {
+                                    if (events.onError) {
+                                        events.onError(`${e}`, localOptions?.agentName ?? "")
+                                    } else {
+                                        throw new Error(`parsing tool call args:\n${v.arguments}\nMRTC:\n${typeof modelRawToolCalls} ${JSON.stringify(modelRawToolCalls, null, 2)}`)
+                                    }
+                                }
+                                const toolCall: ToolCallSpec = {
+                                    id: k ?? generateId(),
+                                    name: v.name,
+                                    arguments: args,
+                                }
+                                toolCalls.push(toolCall)
+                            }
+                        }
+                        if (payload?.timings) {
+                            serverStats = payload.timings
+                        }
+                        if (!payload?.prompt_progress) {
+                            ++i
+                        }
+                    } else {
+                        reader.cancel();
+                        return;
                     }
-                });
-                while (true) {
-                    const { done, value } = await reader.read();
-                    if (done) {
-                        break;
-                    }
-                    // Enqueue the raw chunk bytes into the parser
-                    const chunk = new TextDecoder().decode(value);
-                    parser.feed(chunk);
                 }
-                text = buf.join("");
-            } finally {
-                endThinkingOnce();
+            });
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) {
+                    break;
+                }
+                // Enqueue the raw chunk bytes into the parser
+                const chunk = new TextDecoder().decode(value);
+                parser.feed(chunk);
             }
+            text = buf.join("");
         }
         const ir: InferenceResult = {
             text: text,
