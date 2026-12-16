@@ -32,6 +32,14 @@ import { calcPromptProcessingProgress } from "./stats.js";
 import { convertToolCallSpec, generateId } from './tools.js';
 import { formatLimitTxt } from "./utils.js";
 
+/** Per-inference state registry.
+ * Kept outside the class structure (WeakMap keyed by instance) so that the public
+ * surface of `Lm` stays structurally compatible with `LmProvider` — `agent.ts`
+ * types its field as the concrete `Lm` and assigns an `LmProvider` to it.
+ */
+let runSeq = 0;
+const activeRunsByLm = new WeakMap<Lm, Map<number, { agentName: string; controller: AbortController }>>();
+
 class Lm implements LmProvider {
     name: string;
     api: ReturnType<typeof useApi>;
@@ -48,7 +56,16 @@ class Lm implements LmProvider {
     // state
     model = "";
     models = new Array<ModelInfo>();
-    abortController = new AbortController();
+    /**
+     * @deprecated use `abort(agentName?)`. Compatibility shim kept for the
+     * `LmProvider` interface: returns the controller of the most recent active
+     * run, or an inert controller when no run is active.
+     */
+    get abortController(): AbortController {
+        const runs = activeRunsByLm.get(this);
+        const latest = runs ? [...runs.values()].pop() : undefined;
+        return latest?.controller ?? new AbortController();
+    }
     apiKey: string;
     serverUrl: string;
     tools: Record<string, ToolSpec> = {};
@@ -184,285 +201,341 @@ class Lm implements LmProvider {
             onThinkingToken: options?.onThinkingToken ?? this.onThinkingToken,
             onStartEmit: options?.onStartEmit ?? this.onStartEmit,
             onEndEmit: options?.onEndEmit ?? this.onEndEmit,
-            onError: options?.onEndEmit ?? this.onError,
+            onError: options?.onError ?? this.onError,
             onToolCallInProgress: options?.onToolCallInProgress ?? this.onToolCallInProgress,
             onPromptProcessingProgress: options?.onPromptProcessingProgress ?? this.onPromptProcessingProgress,
         };
-        this.onStartThinking = events.onStartThinking;
-        this.onEndThinking = events.onEndThinking;
-        this.onToolCallToken = events.onToolCallToken;
-        this.onToken = events.onToken;
-        this.onThinkingToken = events.onThinkingToken;
-        this.onStartEmit = events.onStartEmit;
-        this.onEndEmit = events.onEndEmit;
-        this.onError = events.onError;
-        this.onToolCallInProgress = events.onToolCallInProgress;
-        this.onPromptProcessingProgress = events.onPromptProcessingProgress;
         //console.log("CLIENT EVENTS", events);
         //console.log("CLIENT OPTS", options);
         //console.dir(options?.history ?? [], { depth: 5 })
         const localOptions = Object.assign({}, options);
         const verbosity: VerbosityOptions = localOptions?.verbosity ?? { events: true, history: localOptions?.debug ?? false };
-        this.abortController = new AbortController();
-        const params = localOptions?.params ?? {};
-        const inferenceParams: Record<string, any> = Object.assign({}, params);
-        if ("max_tokens" in inferenceParams) {
-            inferenceParams.max_completion_tokens = params.max_tokens;
-            delete inferenceParams.max_tokens;
+        const runId = ++runSeq;
+        const runAgentName = localOptions?.agentName ?? this.name;
+        const runController = new AbortController();
+        let runs = activeRunsByLm.get(this);
+        if (!runs) {
+            runs = new Map();
+            activeRunsByLm.set(this, runs);
         }
-        if (verbosity?.options) {
-            console.log("Options", localOptions);
-        }
-        inferenceParams.stream = params?.stream ?? true;
-        //console.log("STREAM", inferenceParams.stream, params?.stream)
-        let serverStats: PerformanceMetrics = {
-            cache_n: 0,
-            prompt_n: 0,
-            prompt_ms: 0,
-            prompt_per_token_ms: 0,
-            prompt_per_second: 0,
-            predicted_n: 0,
-            predicted_ms: 0,
-            predicted_per_token_ms: 0,
-            predicted_per_second: 0,
-            draft_n: 0,
-            draft_n_accepted: 0
-        };
-        let msgs = new Array<{
-            role: ChatCompletionRole;
-            content?: string | Array<ChatCompletionContentPart>;
-            reasoning_content?: string;
-            tool_calls?: Array<ChatCompletionMessageToolCall>;
-        }>();
-        //console.log("LOCAL OPTS HIST:")
-        //console.dir(localOptions?.history, { depth: 7 });
-        if (localOptions?.history) {
-            msgs = buildMessagesHistory(localOptions.history, localOptions);
-            //console.log("Local history:\n", msgs)
-        }
-        //console.log("\nCLIENT HIST OUT", localOptions?.agentName ?? this.name, localOptions?.isToolCall, msgs);
-        //console.log("AGENT IP", inferenceParams);
-        if (inferenceParams?.images) {
-            const usermsgs = new Array<ChatCompletionContentPart>();
-            if (prompt.length > 0) {
-                const um: ChatCompletionContentPartText = { type: "text", text: prompt }
-                usermsgs.push(
-                    um
-                );
+        runs.set(runId, { agentName: runAgentName, controller: runController });
+        try {
+            const params = localOptions?.params ?? {};
+            const inferenceParams: Record<string, any> = Object.assign({}, params);
+            if ("max_tokens" in inferenceParams) {
+                inferenceParams.max_completion_tokens = params.max_tokens;
+                delete inferenceParams.max_tokens;
             }
-            (inferenceParams.images as Array<string>).forEach(imgStr => {
-                const imgData = imgStr.startsWith("http") ? imgStr : `data:image/jpeg;base64,${imgStr}`;
-                usermsgs.push(
-                    { type: "image_url", image_url: { url: imgData, detail: "auto" } }
-                )
-            });
-            delete inferenceParams.images;
-            msgs.push({ role: "user", content: usermsgs })
-        } else if (prompt.length > 0) {
-            //console.log("CLIENT PUSH USER TURN", { role: "user", content: prompt });
-            msgs.push({ role: "user", content: prompt });
-        }
-        let tools: Array<ChatCompletionTool> = [];
-        this.tools = {};
-        if (localOptions?.tools) {
-            localOptions.tools.forEach(t => {
-                this.tools[t.name] = t;
-                const finalToolCall = convertToolCallSpec(t);
-                //console.log("Tool call def:")
-                //console.dir(finalToolCall, { depth: 5 });
-                tools.push(finalToolCall);
-            });
-        }
-        if (localOptions?.assistant) {
-            msgs.push({ role: "assistant", content: localOptions.assistant });
-        }
-        if (params?.extra) {
-            //inferenceParams = { ...inferenceParams, ...params.extra };
-            for (const [k, v] of Object.entries(params.extra)) {
-                inferenceParams[k] = v
+            if (verbosity?.options) {
+                console.log("Options", localOptions);
             }
-            delete inferenceParams.extra;
-        }
-        let i = 1;
-        let text = "";
-        let thinkingText = "";
-        const toolCalls = new Array<ToolCallSpec>();
-        if (!inferenceParams.stream) {
-            const ip: ChatCompletionCreateParamsNonStreaming = {
-                // @ts-ignore
-                messages: msgs,
-                model: localOptions?.model ?? this.model,
-                parallel_tool_calls: true,
-                ...inferenceParams,
+            inferenceParams.stream = params?.stream ?? true;
+            //console.log("STREAM", inferenceParams.stream, params?.stream)
+            let serverStats: PerformanceMetrics = {
+                cache_n: 0,
+                prompt_n: 0,
+                prompt_ms: 0,
+                prompt_per_token_ms: 0,
+                prompt_per_second: 0,
+                predicted_n: 0,
+                predicted_ms: 0,
+                predicted_per_token_ms: 0,
+                predicted_per_second: 0,
+                draft_n: 0,
+                draft_n_accepted: 0
             };
-            if (tools.length > 0) {
-                ip.tools = tools;
-                ip.tool_choice = "auto";
+            let msgs = new Array<{
+                role: ChatCompletionRole;
+                content?: string | Array<ChatCompletionContentPart>;
+                reasoning_content?: string;
+                tool_calls?: Array<ChatCompletionMessageToolCall>;
+            }>();
+            //console.log("LOCAL OPTS HIST:")
+            //console.dir(localOptions?.history, { depth: 7 });
+            if (localOptions?.history) {
+                msgs = buildMessagesHistory(localOptions.history, localOptions);
+                //console.log("Local history:\n", msgs)
             }
-            //console.log("IP", JSON.stringify(ip, null, 2));            
-            const _url = `/chat/completions`;
-            //console.log("URL", _url);
-            const res = await this.api.post<Record<string, any>>(_url, ip, false);
-            if (!res.ok) {
-                throw new Error(`${res.statusText} ${res.status}`);
+            //console.log("\nCLIENT HIST OUT", localOptions?.agentName ?? this.name, localOptions?.isToolCall, msgs);
+            //console.log("AGENT IP", inferenceParams);
+            if (inferenceParams?.images) {
+                const usermsgs = new Array<ChatCompletionContentPart>();
+                if (prompt.length > 0) {
+                    const um: ChatCompletionContentPartText = { type: "text", text: prompt }
+                    usermsgs.push(
+                        um
+                    );
+                }
+                (inferenceParams.images as Array<string>).forEach(imgStr => {
+                    const imgData = imgStr.startsWith("http") ? imgStr : `data:image/jpeg;base64,${imgStr}`;
+                    usermsgs.push(
+                        { type: "image_url", image_url: { url: imgData, detail: "auto" } }
+                    )
+                });
+                delete inferenceParams.images;
+                msgs.push({ role: "user", content: usermsgs })
+            } else if (prompt.length > 0) {
+                //console.log("CLIENT PUSH USER TURN", { role: "user", content: prompt });
+                msgs.push({ role: "user", content: prompt });
             }
-            //const completion = await this.openai.chat.completions.create(ip);
-            //console.log("RESP", JSON.stringify(res, null, "  "));
-            const completion = res.data;
-            text = res.data.choices[0].message.content ?? "";
-            i = text.length > 0 ? text.length : (completion.usage?.completion_tokens ?? 0);
-            serverStats = completion?.timings ?? {};
-            if (completion.choices[0].finish_reason == "tool_calls") {
-                //console.log("TOOL CALLS NO STREAM:");
-                //console.dir(completion.choices[0].message.tool_calls, { depth: 8 })
-                const tcs = completion.choices[0].message.tool_calls as Array<ChatCompletionMessageFunctionToolCall> ?? [];
-                tcs?.forEach(tc => {
-                    const toolCall: ToolCallSpec = {
-                        id: tc.id ?? generateId(),
-                        name: tc.function.name,
-                    }
-                    if (tc?.function?.arguments) {
-                        try {
-                            const parsedTc = JSON.parse(tc.function.arguments);
-                            toolCall.arguments = parsedTc
-                        } catch (e) {
-                            throw new Error(`${e}\n\nTool call arguments parsing error: \n${tc.function.arguments}`)
-                        }
-                    }
-                    toolCalls.push(toolCall)
+            let tools: Array<ChatCompletionTool> = [];
+            this.tools = {};
+            if (localOptions?.tools) {
+                localOptions.tools.forEach(t => {
+                    this.tools[t.name] = t;
+                    const finalToolCall = convertToolCallSpec(t);
+                    //console.log("Tool call def:")
+                    //console.dir(finalToolCall, { depth: 5 });
+                    tools.push(finalToolCall);
                 });
             }
-        } else {
-            //console.log("C OPTS", localOptions?.onPromptProcessingProgress !== undefined ? true : false, localOptions?.onPromptProcessingProgress)
-            //console.log("Local history:\n", msgs);
-            const ip: ChatCompletionCreateParamsStreaming & { return_progress?: boolean } = {
-                // @ts-ignore
-                messages: msgs,
-                model: localOptions?.model ?? this.model,
-                parallel_tool_calls: true,
-                ...inferenceParams,
-                stream: true,
-                return_progress: localOptions?.onPromptProcessingProgress !== undefined ? true : false,
-            };
-            if (localOptions?.debug) {
-                console.log(`\n-------- ${localOptions?.agentName} [${ip.model}] ${this.name} -------`);
-                //console.log("Model:", ip.model);
-                if (inferenceParams) {
-                    let kvparams = new Array<any>();
-                    for (const [k, v] of Object.entries(inferenceParams)) {
-                        kvparams.push(k, v);
-                    }
-                    console.log("Inference params:", ...kvparams);
-                    if (localOptions?.variables) {
-                        console.log("Variables:", Object.keys(localOptions.variables));
-                    }
-                    if (localOptions?.tools) {
-                        const t = localOptions.tools.map(_t => _t.name);
-                        console.log("Tools:", t)
-                    }
-                    if (localOptions?.isToolsRouter) {
-                        console.log("Tool router:", localOptions.isToolsRouter)
-                    }
+            if (localOptions?.assistant) {
+                msgs.push({ role: "assistant", content: localOptions.assistant });
+            }
+            if (params?.extra) {
+                //inferenceParams = { ...inferenceParams, ...params.extra };
+                for (const [k, v] of Object.entries(params.extra)) {
+                    inferenceParams[k] = v
                 }
-                if (localOptions?.history && localOptions.history.length > 0) {
-                    console.log(`-------------------- History ${localOptions?.agentName} -----------------------`);
-                    displayMessagesHistory(msgs);
-                    //const hms = buildMessagesHistory(localOptions.history, localOptions);
-                    //console.dir(hms, { depth: 4 })
-                } else {
-                    console.log(`-------------------- History ${localOptions?.agentName} -----------------------`);
-                    if (localOptions?.system) {
-                        console.log(0, "SYSTEM:", formatLimitTxt(localOptions.system));
-                    }
-                    console.log(1, "USER:", formatLimitTxt(prompt));
-                }
-                console.log(`----------------------------------------------------`);
+                delete inferenceParams.extra;
             }
-            if (tools && tools.length > 0) {
-                ip.tools = tools;
-                ip.tool_choice = "auto";
-            }
-            const headers: Record<string, string> = {
-                'Content-Type': 'application/json',
-                //'Accept': 'text/event-stream',
-            };
-            if (this.apiKey.length > 0) {
-                headers["Authorization"] = `Bearer ${this.apiKey}`
-            }
-            const _url = `${this.serverUrl}/chat/completions`;
-            const body = JSON.stringify(ip);
-            const response = await fetch(_url, {
-                method: 'POST',
-                headers: headers,
-                body: body,
-                signal: this.abortController.signal,
-            });
-            if (!response.ok) {
-                const jerr = await response.json();
-                const err = jerr?.error ?? await response.text();
-                const perr = typeof err == "string" ? JSON.parse(err) : err;
-                const msg = perr.message;
-                if (events?.onError) {
-                    console.error(localOptions?.agentName, err)
-                    events.onError(perr, localOptions?.agentName ?? "");
-                    return { text: `Inference response error: ${msg}` } as InferenceResult;
-                } else {
-                    throw new Error(`Inference server error: ${msg}`)
-                }
-            }
-            if (!response.body) {
-                if (events?.onError) {
-                    const err = "No response body";
-                    console.error(localOptions?.agentName, err)
-                    events.onError(new Error(err), localOptions?.agentName ?? "");
-                };
-                throw new Error("No response body")
-            }
-            let buf = new Array<string>();
-            const reader = response.body.getReader();
-            let accumulatedToolCalls: Array<{
-                id: string;
-                function: {
-                    name: string;
-                    arguments: string;
-                };
-                type: string;
-                index: number;
-            }> = [];
-            let toolsCallsInProgress = new Array<ToolCallSpec>();
-            let isThinking = false;
-            let promptProcessingStats: PromptProcessingProgress = {
-                "total": 0,
-                "cache": 0,
-                "processed": 0,
-                "time_ms": 0,
-                "tps": 0,
-            };
             let i = 1;
-            const parser = createParser({
-                onEvent: (event) => {
-                    const done = event.data === '[DONE]';
-                    if (!done) {
-                        const payload = JSON.parse(event.data);
-                        //console.log("PL", this?.onPromptProcessingProgress, payload);
-                        if (payload?.prompt_progress) {
-                            if (events?.onPromptProcessingProgress) {
-                                const rpr = payload.prompt_progress as PromptProcessingProgress;
-                                const pr = calcPromptProcessingProgress(rpr);
-                                promptProcessingStats = rpr;
-                                events.onPromptProcessingProgress(pr, this.name);
+            let text = "";
+            let thinkingText = "";
+            let isThinking = false;
+            const toolCalls = new Array<ToolCallSpec>();
+            if (!inferenceParams.stream) {
+                const ip: ChatCompletionCreateParamsNonStreaming = {
+                    // @ts-ignore
+                    messages: msgs,
+                    model: localOptions?.model ?? this.model,
+                    parallel_tool_calls: true,
+                    ...inferenceParams,
+                };
+                if (tools.length > 0) {
+                    ip.tools = tools;
+                    ip.tool_choice = "auto";
+                }
+                //console.log("IP", JSON.stringify(ip, null, 2));            
+                const _url = `/chat/completions`;
+                //console.log("URL", _url);
+                const res = await this.api.post<Record<string, any>>(_url, ip, false);
+                if (!res.ok) {
+                    throw new Error(`${res.statusText} ${res.status}`);
+                }
+                //const completion = await this.openai.chat.completions.create(ip);
+                //console.log("RESP", JSON.stringify(res, null, "  "));
+                const completion = res.data;
+                text = res.data.choices[0].message.content ?? "";
+                i = text.length > 0 ? text.length : (completion.usage?.completion_tokens ?? 0);
+                serverStats = completion?.timings ?? {};
+                if (completion.choices[0].finish_reason == "tool_calls") {
+                    //console.log("TOOL CALLS NO STREAM:");
+                    //console.dir(completion.choices[0].message.tool_calls, { depth: 8 })
+                    const tcs = completion.choices[0].message.tool_calls as Array<ChatCompletionMessageFunctionToolCall> ?? [];
+                    tcs?.forEach(tc => {
+                        const toolCall: ToolCallSpec = {
+                            id: tc.id ?? generateId(),
+                            name: tc.function.name,
+                        }
+                        if (tc?.function?.arguments) {
+                            try {
+                                const parsedTc = JSON.parse(tc.function.arguments);
+                                toolCall.arguments = parsedTc
+                            } catch (e) {
+                                throw new Error(`${e}\n\nTool call arguments parsing error: \n${tc.function.arguments}`)
                             }
                         }
-                        else if (i == 1) {
-                            if (events.onStartEmit) {
-                                events.onStartEmit(calcPromptProcessingProgress(promptProcessingStats), localOptions?.agentName ?? this.name)
-                            }
+                        toolCalls.push(toolCall)
+                    });
+                }
+            } else {
+                //console.log("C OPTS", localOptions?.onPromptProcessingProgress !== undefined ? true : false, localOptions?.onPromptProcessingProgress)
+                //console.log("Local history:\n", msgs);
+                const ip: ChatCompletionCreateParamsStreaming & { return_progress?: boolean } = {
+                    // @ts-ignore
+                    messages: msgs,
+                    model: localOptions?.model ?? this.model,
+                    parallel_tool_calls: true,
+                    ...inferenceParams,
+                    stream: true,
+                    return_progress: localOptions?.onPromptProcessingProgress !== undefined ? true : false,
+                };
+                if (localOptions?.debug) {
+                    console.log(`\n-------- ${localOptions?.agentName} [${ip.model}] ${this.name} -------`);
+                    //console.log("Model:", ip.model);
+                    if (inferenceParams) {
+                        let kvparams = new Array<any>();
+                        for (const [k, v] of Object.entries(inferenceParams)) {
+                            kvparams.push(k, v);
                         }
-                        if (events.onToken) {
-                            const modelRawToolCalls: Record<string, { name: string, arguments: Array<string> }> = {};
+                        console.log("Inference params:", ...kvparams);
+                        if (localOptions?.variables) {
+                            console.log("Variables:", Object.keys(localOptions.variables));
+                        }
+                        if (localOptions?.tools) {
+                            const t = localOptions.tools.map(_t => _t.name);
+                            console.log("Tools:", t)
+                        }
+                        if (localOptions?.isToolsRouter) {
+                            console.log("Tool router:", localOptions.isToolsRouter)
+                        }
+                    }
+                    if (localOptions?.history && localOptions.history.length > 0) {
+                        console.log(`-------------------- History ${localOptions?.agentName} -----------------------`);
+                        displayMessagesHistory(msgs);
+                        //const hms = buildMessagesHistory(localOptions.history, localOptions);
+                        //console.dir(hms, { depth: 4 })
+                    } else {
+                        console.log(`-------------------- History ${localOptions?.agentName} -----------------------`);
+                        if (localOptions?.system) {
+                            console.log(0, "SYSTEM:", formatLimitTxt(localOptions.system));
+                        }
+                        console.log(1, "USER:", formatLimitTxt(prompt));
+                    }
+                    console.log(`----------------------------------------------------`);
+                }
+                if (tools && tools.length > 0) {
+                    ip.tools = tools;
+                    ip.tool_choice = "auto";
+                }
+                const headers: Record<string, string> = {
+                    'Content-Type': 'application/json',
+                    //'Accept': 'text/event-stream',
+                };
+                if (this.apiKey.length > 0) {
+                    headers["Authorization"] = `Bearer ${this.apiKey}`
+                }
+                const _url = `${this.serverUrl}/chat/completions`;
+                const body = JSON.stringify(ip);
+                const response = await fetch(_url, {
+                    method: 'POST',
+                    headers: headers,
+                    body: body,
+                    signal: runController.signal,
+                });
+                if (!response.ok) {
+                    const jerr = await response.json();
+                    const err = jerr?.error ?? await response.text();
+                    const perr = typeof err == "string" ? JSON.parse(err) : err;
+                    const msg = perr.message;
+                    console.error(localOptions?.agentName, err);
+                    if (events?.onError) {
+                        events.onError(perr, localOptions?.agentName ?? "");
+                        return { text: `Inference response error: ${msg}` } as InferenceResult;
+                    } else {
+                        throw new Error(`Inference server error: ${msg}`)
+                    }
+                }
+                if (!response.body) {
+                    const err = "No response body";
+                    console.error(localOptions?.agentName, err);
+                    if (events?.onError) {
+                        events.onError(new Error(err), localOptions?.agentName ?? "");
+                    };
+                    throw new Error("No response body")
+                }
+                let buf = new Array<string>();
+                const reader = response.body.getReader();
+                type AccumulatedToolCall = {
+                    id: string;
+                    function: {
+                        name: string;
+                        arguments: string;
+                    };
+                    type: string;
+                    index: number;
+                };
+                const accumulatedToolCalls = new Map<number, AccumulatedToolCall>();
+                const toolCallsInProgress = new Map<number, ToolCallSpec>();
+                let finishReason: string | undefined = undefined;
+                let toolCallsFlushed = false;
+                let promptProcessingStats: PromptProcessingProgress = {
+                    "total": 0,
+                    "cache": 0,
+                    "processed": 0,
+                    "time_ms": 0,
+                    "tps": 0,
+                };
+                let i = 1;
+                const emitToolCallInProgress = () => {
+                    if (!events.onToolCallInProgress) return;
+                    const copy = Array.from(toolCallsInProgress.values()).map(tc => ({ ...tc }));
+                    events.onToolCallInProgress(copy, localOptions?.agentName ?? "");
+                };
 
-                            const choice = payload.choices[0];
+                /**
+                 * Materialize accumulated tool calls. Called exactly once, after the read loop,
+                 * regardless of finish_reason. Idempotent.
+                 * @param source - why the stream ended; used for logging only.
+                 */
+                const flushToolCalls = (source: string) => {
+                    //console.log("FLUSH TC ACC", accumulatedToolCalls.values());
+                    if (toolCallsFlushed) return;
+                    toolCallsFlushed = true;
+                    for (const rtc of accumulatedToolCalls.values()) {
+                        const name = rtc.function.name?.trim();
+                        if (!name) {
+                            console.warn(`${localOptions?.agentName ?? this.name}: dropped tool call #${rtc.index}: no function name (stream ended: ${source})`);
+                            continue;
+                        }
+                        const raw = (rtc.function.arguments ?? "").trim();
+                        let args: any;
+                        if (raw.length > 0) {
+                            try {
+                                args = JSON.parse(raw);
+                            } catch (e) {
+                                const msg = `${localOptions?.agentName ?? this.name}: tool call "${name}" has invalid arguments JSON — call dropped. Raw: ${raw}`;
+                                console.warn(msg);
+                                if (events.onError) {
+                                    events.onError(msg, localOptions?.agentName ?? "");
+                                }
+                                continue;
+                            }
+                        }
+                        const id = rtc.id.length > 0 ? rtc.id : generateId();
+                        toolCalls.push({ id, name, arguments: args });
+                        if (verbosity?.tools) {
+                            console.log("* Initiating tool call", name, `(flush: ${source})`);
+                        }
+                    }
+                    if (accumulatedToolCalls.size > 0 && finishReason !== "tool_calls") {
+                        console.warn(`${localOptions?.agentName ?? this.name}: recovered ${toolCalls.length} tool call(s) without finish_reason "tool_calls" (finish_reason=${finishReason ?? "none"}, source=${source})`);
+                    }
+                };
+
+                const parser = createParser({
+                    onEvent: (event) => {
+                        const done = event.data === '[DONE]';
+                        if (!done) {
+                            const payload = JSON.parse(event.data);
+                            //console.log("PAYLOAD", payload);
+                            //console.log("PL", this?.onPromptProcessingProgress, payload);
+                            if (payload?.prompt_progress) {
+                                if (events?.onPromptProcessingProgress) {
+                                    const rpr = payload.prompt_progress as PromptProcessingProgress;
+                                    const pr = calcPromptProcessingProgress(rpr);
+                                    promptProcessingStats = rpr;
+                                    events.onPromptProcessingProgress(pr, this.name);
+                                }
+                            }
+                            else if (i == 1) {
+                                if (events.onStartEmit) {
+                                    events.onStartEmit(calcPromptProcessingProgress(promptProcessingStats), localOptions?.agentName ?? this.name)
+                                }
+                            }
+                            const choice = payload.choices?.[0];
                             if (!choice) return;
+
+                            // finish_reason must be read BEFORE the delta guard: many servers/proxies send the
+                            // final chunk without a `delta` key.
+                            const fr = choice.finish_reason as string | undefined | null;
+                            if (fr) {
+                                //console.log("FR", fr);
+                                //console.log("C", choice);
+                                finishReason = fr;
+                                reader.cancel();   // stream is over — stop reading; the flush happens after the loop
+                            }
 
                             const delta = choice.delta;
                             if (!delta) return;
@@ -471,85 +544,47 @@ class Lm implements LmProvider {
                             if (delta.tool_calls && delta.tool_calls.length > 0) {
                                 //console.log("DELTA TC", delta.tool_calls);
                                 for (const toolCallDelta of delta.tool_calls) {
-                                    const index = toolCallDelta.index;
-                                    // Ensure the array is large enough
-                                    if (!accumulatedToolCalls[index]) {
-                                        // new tool call                                        
-                                        accumulatedToolCalls[index] = {
-                                            id: toolCallDelta.id || '',
+                                    // tolerate deltas without an index: continue the last known tool call
+                                    const lastIndex = accumulatedToolCalls.size > 0 ? Math.max(...accumulatedToolCalls.keys()) : -1;
+                                    const index = typeof toolCallDelta.index === "number" ? toolCallDelta.index : (lastIndex >= 0 ? lastIndex : 0);
+                                    if (!accumulatedToolCalls.has(index)) {
+                                        // new tool call — no parsing here (arguments are still partial)
+                                        const id = toolCallDelta.id?.length ? toolCallDelta.id : generateId();
+                                        accumulatedToolCalls.set(index, {
+                                            id,
                                             function: {
-                                                name: toolCallDelta.function?.name || '',
-                                                arguments: toolCallDelta.function?.arguments || ''
+                                                name: toolCallDelta.function?.name ?? "",
+                                                arguments: toolCallDelta.function?.arguments ?? "",
                                             },
-                                            type: toolCallDelta.type || 'function',
-                                            index: index
-                                        };
-                                        //console.log("INIT NEW TC", index, toolCallDelta.function?.name);
-                                        if (index > 0) {
-                                            // second or more tool call
-                                            //console.log("INIT SECOND+ TC", index, toolCallDelta.function?.name);
-                                            // update arguments in previous tool calls in progress
-                                            const rtcs = accumulatedToolCalls.slice(0, -1);
-                                            rtcs.forEach(rtc => {
-                                                toolsCallsInProgress[rtc.index].arguments = JSON.parse(rtc.function.arguments)
-                                            });
-                                        }
-                                        // register the new tool call
-                                        toolsCallsInProgress[index] = {
-                                            id: toolCallDelta.id,
-                                            name: toolCallDelta.function?.name,
-                                            arguments: {},
-                                        };
+                                            type: toolCallDelta.type ?? "function",
+                                            index,
+                                        });
+                                        toolCallsInProgress.set(index, { id, name: toolCallDelta.function?.name, arguments: {} });
                                         if (isThinking) {
                                             isThinking = false;
                                             if (events.onEndThinking) {
                                                 events.onEndThinking(localOptions?.agentName ?? "")
                                             }
                                         }
-                                        if (events.onToolCallInProgress) {
-                                            events.onToolCallInProgress(toolsCallsInProgress, localOptions?.agentName ?? "");
-                                        }
+                                        emitToolCallInProgress();
                                     } else {
-                                        if (localOptions?.debug) {
-                                            process.stdout.write(toolCallDelta.function.arguments)
+                                        // continuation delta
+                                        const acc = accumulatedToolCalls.get(index)!;
+                                        const argChunk = toolCallDelta.function?.arguments ?? "";
+                                        if (localOptions?.debug && argChunk) {
+                                            process.stdout.write(argChunk)
                                         }
-                                        if (events?.onToolCallToken) {
-                                            events.onToolCallToken(toolCallDelta.function.arguments, this.name)
+                                        if (argChunk && events.onToolCallToken) {
+                                            events.onToolCallToken(argChunk, this.name)
                                         }
-                                        // Update existing tool call with new information
                                         if (toolCallDelta.function?.name) {
-                                            accumulatedToolCalls[index].function.name = toolCallDelta.function.name;
+                                            acc.function.name = toolCallDelta.function.name;
                                         }
-                                        if (toolCallDelta.function?.arguments) {
-                                            accumulatedToolCalls[index].function.arguments += toolCallDelta.function.arguments;
+                                        if (argChunk) {
+                                            acc.function.arguments += argChunk;
                                         }
                                     }
                                 }
-                            }
-                            // Check for finish_reason if the tool call is complete
-                            const finishReason = choice.finish_reason;
-                            /*if (finishReason) {
-                                console.log("FINISH REASON", finishReason);
-                            }*/
-                            if (finishReason === 'tool_calls') {
-                                //console.log("FINISH TC", accumulatedToolCalls);
-                                //console.log('\n--- Tool Call Ready ---');
-                                for (const toolCall of accumulatedToolCalls) {
-                                    //console.log('Tool Name:', toolCall.function.name);
-                                    //console.log('Arguments:', toolCall.function.arguments);
-                                    if (!(toolCall.function.name in modelRawToolCalls)) {
-                                        modelRawToolCalls[toolCall.id] = {
-                                            name: toolCall.function.name,
-                                            arguments: new Array<string>()
-                                        };
-                                        if (verbosity?.tools) {
-                                            console.log("* Initiating tool call", toolCall.function.name)
-                                        }
-                                    }
-                                    //modelRawToolCalls[currentToolCallName].id = toolCall.id;
-                                    modelRawToolCalls[toolCall.id].arguments.push(toolCall.function.arguments);
-                                }
-                                reader.cancel();
                             }
                             if (delta?.reasoning_content) {
                                 if (!isThinking) {
@@ -578,66 +613,58 @@ class Lm implements LmProvider {
 
                                 }
                             }
-                            for (const [k, v] of Object.entries(modelRawToolCalls)) {
-                                let args: any;
-                                try {
-                                    //console.log("TRY", `parsing tool call args:\n${k}: ${v.arguments}`);
-                                    //console.log(`TRY MRTC:\n${typeof modelRawToolCalls} ${JSON.stringify(modelRawToolCalls, null, 2)}`);
-                                    args = JSON.parse(v.arguments.join(""));
-                                } catch (e) {
-                                    if (events.onError) {
-                                        events.onError(`${e}`, localOptions?.agentName ?? "")
-                                    } else {
-                                        throw new Error(`parsing tool call args:\n${v.arguments}\nMRTC:\n${typeof modelRawToolCalls} ${JSON.stringify(modelRawToolCalls, null, 2)}`)
-                                    }
-                                }
-                                const toolCall: ToolCallSpec = {
-                                    id: k ?? generateId(),
-                                    name: v.name,
-                                    arguments: args,
-                                }
-                                toolCalls.push(toolCall)
+                            if (payload?.timings) {
+                                serverStats = payload.timings
                             }
+                            if (!payload?.prompt_progress) {
+                                ++i
+                            }
+                        } else {
+                            reader.cancel();
+                            return;
                         }
-                        if (payload?.timings) {
-                            serverStats = payload.timings
-                        }
-                        if (!payload?.prompt_progress) {
-                            ++i
-                        }
-                    } else {
-                        reader.cancel();
-                        return;
                     }
+                });
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) {
+                        //console.log("DONE");
+                        break;
+                    }
+                    // Enqueue the raw chunk bytes into the parser
+                    const chunk = new TextDecoder().decode(value);
+                    parser.feed(chunk);
                 }
-            });
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done) {
-                    break;
+                // Single materialization point, independent of finish_reason: truncated streams,
+                // `finish_reason: "stop"`, delta-less finish chunks and plain EOF all end up here.
+                flushToolCalls(finishReason ? `finish_reason=${finishReason}` : "stream-end");
+                text = buf.join("");
+            }
+            const ir: InferenceResult = {
+                text: text,
+                thinkingText: thinkingText,
+                stats: serverStats,
+            };
+            if (toolCalls.length > 0) {
+                ir.toolCalls = toolCalls;
+                if (verbosity?.toolResults) {
+                    console.log("=> Tools calls:");
+                    console.dir(toolCalls, { depth: 6 })
                 }
-                // Enqueue the raw chunk bytes into the parser
-                const chunk = new TextDecoder().decode(value);
-                parser.feed(chunk);
             }
-            text = buf.join("");
-        }
-        const ir: InferenceResult = {
-            text: text,
-            thinkingText: thinkingText,
-            stats: serverStats,
-        };
-        if (toolCalls.length > 0) {
-            ir.toolCalls = toolCalls;
-            if (verbosity?.toolResults) {
-                console.log("=> Tools calls:");
-                console.dir(toolCalls, { depth: 6 })
+            if (isThinking) {
+                isThinking = false;
+                if (events.onEndThinking) {
+                    events.onEndThinking(localOptions?.agentName ?? "")
+                }
             }
+            if (events.onEndEmit) {
+                events.onEndEmit(ir, localOptions?.agentName ?? "")
+            }
+            return ir
+        } finally {
+            activeRunsByLm.get(this)?.delete(runId);
         }
-        if (events.onEndEmit) {
-            events.onEndEmit(ir, localOptions?.agentName ?? "")
-        }
-        return ir
     }
 
     async applyTemplate(messages: Array<ChatCompletionHistoryTurn>, modelName: string): Promise<{ prompt: string; }> {
@@ -667,12 +694,21 @@ class Lm implements LmProvider {
     }
 
     /**
-   * Aborts a currently running inference task.
-   *
-   * @returns {Promise<void>}
-   */
-    async abort(): Promise<void> {
-        this.abortController.abort();
+     * Aborts a currently running inference task.
+     * - `abort("agentName")` → abort all active runs of that agent
+     *   (parallel invocations of the same subagent are all stopped)
+     * - `abort()` → abort all active runs
+     */
+    async abort(agentName?: string): Promise<void> {
+        const runs = activeRunsByLm.get(this);
+        if (!runs) {
+            return;
+        }
+        for (const run of runs.values()) {
+            if (agentName === undefined || run.agentName === agentName) {
+                run.controller.abort();
+            }
+        }
     }
 }
 

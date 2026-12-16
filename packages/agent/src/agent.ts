@@ -177,7 +177,7 @@ class Agent {
             onThinkingToken: localOptions?.onThinkingToken,
             onStartEmit: localOptions?.onStartEmit,
             onEndEmit: localOptions?.onEndEmit,
-            onError: localOptions?.onEndEmit,
+            onError: localOptions?.onError,
             onToolCallInProgress: localOptions?.onToolCallInProgress,
             onPromptProcessingProgress: localOptions?.onPromptProcessingProgress,
         };
@@ -232,7 +232,7 @@ class Agent {
         //console.log("AGENT", this);
         //console.log("PROMPT:", prompt);
         const res = await this.lm.infer(prompt, clientOpts);
-        //console.log("END AGENT CLIENT OPS", clientOpts);
+        //console.log("END AGENT RES", res);
         const stats = res?.stats ? convertStats(res.stats) : undefined;
         //console.log("(AGENT) RUN RES:");
         //console.dir(res, { depth: 8 })
@@ -277,11 +277,25 @@ class Agent {
             const parallelTools = new Array<() => Promise<void>>();
             let isAbort = false;
             for (const tc of res.toolCalls) {
-                if (!toolNames.includes(tc.name)) {
-                    throw new Error(`Inexistant tool ${tc.name} called (available tools: ${toolNames})`)
+                if (!historyTurn.tools) {
+                    historyTurn.tools = []
                 }
-                //historyTurn.tools.push({ call: tc, response: null, from: this.name, type: "" })
+                historyTurn.tools.push({ call: tc, response: null, from: this.name, type: "" })
                 const tool = this.tools[tc.name];
+                if (!tool) {
+                    // feed the error back to the model as a tool result so it can recover,
+                    // instead of killing the whole run
+                    const msg = `[Error] tool "${tc.name}" does not exist. Available tools: ${toolNames.join(", ")}`;
+                    console.warn(this.name, msg);
+                    if (events?.onToolCall) {
+                        events.onToolCall(tc, "action", this.name);
+                    }
+                    toolsResults.push({ call: tc, response: msg, from: this.name, type: "action" });
+                    if (events?.onToolCallEnd) {
+                        events.onToolCallEnd(tc, msg, "action", this.name);
+                    }
+                    continue;
+                }
                 //console.log("AGENT TOOL", tool);
                 let canRun = true;
                 if (tool?.canRun) {
@@ -455,6 +469,11 @@ class Agent {
             _res = await this._runAgent(it + 1, pr, runOptions);
             //console.log("END RUN AGENT TC", this.name);
         } else {
+            if (res.thinkingText && (res.text.length == 0 && !res.toolCalls)) {
+                // patch thinking only loop
+                console.warn("Detected a response with only thinking text, re-runing agent")
+                await this._runAgent(it + 1, "", localOptions);
+            }
             this.history.push(historyTurn);
             if (events?.onTurnEnd) {
                 events.onTurnEnd(this.history, this.name)
