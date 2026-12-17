@@ -451,13 +451,22 @@ class Agent {
                     runOptions.params = {}
                 }
                 runOptions.params.images = imgData;
-                pr = `Image${plural} available${plural}`
+                //pr = `Image${plural} available${plural}`
                 imageDataFromToolCall = []
             } else {
-                this.history.push(historyTurn);
                 if (toolsResults) {
-                    this.history.push({ tools: toolsResults, stats: stats })
+                    if (historyTurn?.tools) {
+                        for (const tr of toolsResults) {
+                            const callIdx = historyTurn.tools.findIndex(item => item.call.id === tr.call.id);
+                            if (callIdx == -1) {
+                                throw new Error(`no tool call id for result ${tr} in history turn tools ${historyTurn.tools}`)
+                            }
+                            historyTurn.tools[callIdx].response = tr.response;
+                        }
+                    }
+                    //this.history.push({ tools: toolsResults, stats: stats })
                 }
+                this.history.push(historyTurn);
                 runOptions.history = this.history;
             }
             if (events?.onTurnEnd) {
