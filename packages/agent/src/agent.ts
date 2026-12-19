@@ -478,11 +478,6 @@ class Agent {
             _res = await this._runAgent(it + 1, pr, runOptions);
             //console.log("END RUN AGENT TC", this.name);
         } else {
-            if (res.thinkingText && (res.text.length == 0 && !res.toolCalls)) {
-                // patch thinking only loop
-                console.warn("Detected a response with only thinking text, re-runing agent")
-                await this._runAgent(it + 1, "", localOptions);
-            }
             this.history.push(historyTurn);
             if (events?.onTurnEnd) {
                 events.onTurnEnd(this.history, this.name)
